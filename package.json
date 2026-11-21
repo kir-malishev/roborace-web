@@ -14,7 +14,9 @@
     "test:fields": "node test/run.js fields",
     "test:browser": "node test/run.js browser",
     "test:persistence": "node test/run.js persistence",
-    "test:all": "node test/run.js all"
+    "test:all": "node test/run.js all",
+    "simulate": "node scripts/simulate.js",
+    "test:ai": "node test/run.js ai"
   },
   "devDependencies": {
     "@napi-rs/canvas": "^1.0.8",
@@ -24,6 +26,8 @@
     "module.js",
     "data",
     "public",
-    "scripts"
+    "scripts",
+    "ai",
+    "game"
   ]
 }

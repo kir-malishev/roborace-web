@@ -63,6 +63,7 @@ let browser;
     assert(await viewer.locator(".history-review-panel.reviewing").isVisible(), "playback returned to the actual state automatically");
 
     await viewer.setViewportSize({width: 760, height: 900});
+    await viewer.locator(".rr-players-open").waitFor({state: "visible"});
     if (!await viewer.getByRole("dialog", {name:"Игроки и регистры"}).isVisible())
         await viewer.locator(".rr-players-open").click();
     await viewer.locator(".history-review-panel").scrollIntoViewIfNeeded();

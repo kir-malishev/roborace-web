@@ -1309,3 +1309,14 @@ body { margin: 0; min-width: 320px; background: radial-gradient(circle at top, #
 }
 .roborace-app .rr-editor-board { background:#152632; }
 .roborace-app .guide-element-visual img { object-fit:contain; }
+.roborace-app .rr-ai-controls { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; max-width:100%; }
+.roborace-app .rr-ai-controls select,.roborace-app .rr-ai-controls button { font:inherit; font-size:11px; min-height:26px; padding:3px 6px; max-width:100%; }
+.roborace-app .rr-ai-controls select,.roborace-app .rr-ai-add select { background:#22333e; color:#d9e9ed; border:1px solid #5b7583; border-radius:6px; }
+.roborace-app .rr-ai-controls small { color:#a8d9cf; }
+.roborace-app .rr-ai-add { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+.roborace-app .rr-ai-add select,.roborace-app .rr-ai-add button { min-height:30px; padding:4px 7px; font-size:12px; }
+.roborace-app .rr-ai-personal { display:flex; align-items:center; gap:8px; padding:10px; }
+.roborace-app .player-identity.rr-ai-identity { flex-direction:column; align-items:flex-start; gap:2px; }
+.roborace-app .player-identity .rr-ai-controls { flex-wrap:nowrap; width:100%; }
+.roborace-app .player-identity .rr-ai-controls select { min-width:0; flex:1 1 80px; width:100px; }
+.roborace-app .player-identity .rr-ai-controls button { flex:0 0 auto; }
