@@ -8,6 +8,7 @@ const {complete} = require("../ai/match");
 const {Scheduler} = require("../ai/scheduler");
 const {Pool} = require("../ai/pool");
 const Priorities = require("../ai/priorities");
+const {simulateRegister} = require("../game/rules");
 
 const clone = value => JSON.parse(JSON.stringify(value));
 function scene() {
@@ -35,6 +36,13 @@ function outcome(g) {
         stats: Object.fromEntries(Object.entries(g.players).map(([id, p]) => [id, [p.damage, p.lives, p.checkpoints, p.finished || false]]))};
 }
 
+function freeze(value) {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+        Object.values(value).forEach(freeze); Object.freeze(value);
+    }
+    return value;
+}
+
 (async () => {
     for (const level of Object.keys(Search.PROFILES)) {
         const g = scene(), before = clone(g.getSnapshot()), obs = Sim.observation(g, "runner");
@@ -44,6 +52,45 @@ function outcome(g) {
         let state = obs;
         for (let i = 0; i < 5; i++) state = Sim.transition(g, state, {runner: g.cardById(g.players.runner, result.program[i])}, i + 1, "runner");
         assert(!state.room.robots[0].destroyed, `${level} chose a certain fall with safe programs available`);
+    }
+
+    // Compare branch execution with a fully independent deep-cloned reference.
+    // Frozen parents also detect writes through accidentally shared nested data.
+    for (const kind of ["field", "powered-down", "fall", "flag"]) {
+        const g = scene(), p = g.players.runner;
+        if (kind === "powered-down") {
+            p.poweredDown = true; p.damage = 5;
+            g.room.course.customFeatures = {...Field.emptyGeometry(), lasers: [{x: 0, y: 5, direction: "east", count: 2}]};
+        }
+        if (kind === "fall") Object.assign(g.getRobot("runner"), {x: 5, y: 2, direction: "south"});
+        if (kind === "flag") {
+            Object.assign(g.getRobot("runner"), {x: 7, y: 5}); p.checkpointAvailable = 1;
+        }
+        let state = Sim.observation(g, "runner");
+        if (kind === "powered-down") { state.discard = state.deck; state.deck = []; }
+        for (let register = 1; register <= 5; register++) {
+            freeze(state);
+            const before = structuredClone(state);
+            const type = kind === "flag" && register === 1 ? "left" : ["move1", "right", "move2", "left", "backup"][register - 1];
+            const card = g.fullDeck().find(c => c.type === type);
+            const programs = {runner: card, "parked-1": g.fullDeck().find(c => c.type === "left")};
+            const reference = Sim.sandbox(g, state);
+            Object.assign(reference, structuredClone(Sim.capture(reference)));
+            simulateRegister(reference, programs, register);
+            const next = Sim.transition(g, state, programs, register);
+            assert.deepStrictEqual(next, Sim.capture(reference), `${kind}: copying changed register ${register}`);
+            assert.deepStrictEqual(state, before, `${kind}: a branch changed its parent`);
+            if (register === 1) {
+                if (kind === "powered-down") {
+                    assert(next.players.runner.lockedRegisters.length > 0, "powered-down scenario did not draw locked cards");
+                    assert.notDeepStrictEqual(next.randomStreams, state.randomStreams, "deck reshuffle was not exercised");
+                }
+                if (kind === "fall") assert(next.room.robots.find(r => r.userId === "runner").destroyed);
+                if (kind === "flag") assert.equal(next.players.runner.checkpoints, 1);
+            }
+            state = next;
+            if (state.room.phase === "finished") break;
+        }
     }
 
     const hidden = scene(), firstObs = Sim.observation(hidden, "runner");

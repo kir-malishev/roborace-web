@@ -4,6 +4,20 @@ const DIRECTIONS = ["north", "east", "south", "west"];
 const VECTORS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const clone = value => structuredClone(value);
 
+function copyState(state) {
+    // Register execution mutates these containers, robots and random streams.
+    // Cards, geometry, flags and options stay shared and must remain immutable.
+    const players = Object.fromEntries(Object.entries(state.players).map(([id, p]) => [id, {...p,
+        hand: [...p.hand], selected: [...p.selected], registers: [...p.registers],
+        lockedRegisters: [...p.lockedRegisters], autoFilledRegisters: [...(p.autoFilledRegisters || [])]}]));
+    const room = {...state.room,
+        robots: state.room.robots.map(r => ({...r, ...(r.archive ? {archive: {...r.archive}} : {})})),
+        playerSlots: [...state.room.playerSlots], finishOrder: [...state.room.finishOrder],
+        log: [...state.room.log], boardEvents: [...state.room.boardEvents], laserShots: [...state.room.laserShots],
+        resolution: [...state.room.resolution]};
+    return {...state, players, room, discard: [...state.discard], randomStreams: clone(state.randomStreams)};
+}
+
 function observation(game, userId) {
     const publicPrograms = game.publicPrograms();
     const players = {};
@@ -28,7 +42,7 @@ function sandbox(game, state, soloId) {
     const sim = Object.create(Object.getPrototypeOf(game));
     const players = soloId ? {[soloId]: state.players[soloId]} : state.players;
     const robots = soloId ? state.room.robots.filter(r => r.userId === soloId) : state.room.robots;
-    Object.assign(sim, clone({players, room: {...state.room, course: null, robots,
+    Object.assign(sim, copyState({players, room: {...state.room, course: null, robots,
         playerSlots: soloId ? [soloId] : state.room.playerSlots}, discard: state.discard,
         destructionCounter: state.destructionCounter, randomStreams: state.randomStreams}));
     // Geometry and card objects are immutable during register execution. Copy
