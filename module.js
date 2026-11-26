@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const Rules = require("./game/rules");
 require("./scripts/asset-inputs").verifyAssets(__dirname);
 const FieldFormat = require("./public/field-format");
 
@@ -109,15 +110,6 @@ function publicFieldFeatures(features) {
         conveyorConnections:features.conveyorConnections == null ? null : [...features.conveyorConnections]};
 }
 
-function shuffle(items) {
-    const result = [...items];
-    for (let index = result.length - 1; index > 0; index--) {
-        const next = Math.floor(Math.random() * (index + 1));
-        [result[index], result[next]] = [result[next], result[index]];
-    }
-    return result;
-}
-
 // Engine code sends this.room as-is (updatePublicState and friends), so sets
 // that live in the room must serialize to arrays
 class JSONSet extends Set {
@@ -186,6 +178,8 @@ function init(wsServer, gamePath) {
             this.room = {
                 ...this.room,
                 inited: true,
+                controllers: {},
+                aiOptions: {autoReplace: false},
                 title: "RoboRace",
                 hostId,
                 phase: "lobby",
@@ -597,7 +591,7 @@ function init(wsServer, gamePath) {
             let positions = users.map((unused, index) => index);
             let attempts = 0;
             do {
-                positions = shuffle(positions);
+                positions = this.shuffle(positions);
                 attempts += 1;
             } while (requireChange && users.length > 1 && attempts < 100
                 && users.every((userId, index) => previous[userId] === positions[index]));
@@ -623,7 +617,7 @@ function init(wsServer, gamePath) {
         }
 
         joinPausedGame(userId) {
-            if (!this.room.onlinePlayers.has(userId) || this.room.playerSlots.includes(userId)) return;
+            if ((!this.room.onlinePlayers.has(userId) && !this.room.controllers[userId]?.bot) || this.room.playerSlots.includes(userId)) return;
             if (this.room.raceExcludedPlayers.has(userId))
                 return this.userRegistry.send(userId, "message", "Хост исключил вас из текущего заезда. Вы можете остаться зрителем.");
             const slot = this.room.playerSlots.indexOf(null);
@@ -659,6 +653,8 @@ function init(wsServer, gamePath) {
         leavePausedGame(userId) {
             const slot = this.room.playerSlots.indexOf(userId);
             if (slot < 0) return;
+            this.playerEpochs ||= {};
+            this.playerEpochs[userId] = (this.playerEpochs[userId] || 0) + 1;
             if (this.historyViewFrame) this.resetHistoryReview(false);
             const robot = this.getRobot(userId);
             if (robot) robot.withdrawn = true; // Pending register actions may still hold this reference.
@@ -689,6 +685,7 @@ function init(wsServer, gamePath) {
         }
 
         update() {
+            this.syncAI();
             this.room.serverTime = Date.now();
             this.userRegistry.send(this.room.onlinePlayers, "state", this.publicState());
             this.room.onlinePlayers.forEach((userId) =>
@@ -700,6 +697,7 @@ function init(wsServer, gamePath) {
         }
 
         removePlayer(playerId) {
+            if (this.room.controllers[playerId]?.bot) return this.removeBot(playerId);
             const playerName = this.playerName(playerId);
             const slot = this.room.playerSlots.indexOf(playerId);
             if (slot >= 0) {
@@ -822,9 +820,9 @@ function init(wsServer, gamePath) {
 
         drawProgramCard() {
             if (!this.deck.length)
-                this.deck.push(...shuffle(this.discard.splice(0)));
+                this.deck.push(...this.shuffle(this.discard.splice(0)));
             if (!this.deck.length)
-                this.deck.push(...shuffle(makeDeck()));
+                this.deck.push(...this.shuffle(makeDeck()));
             return this.deck.shift();
         }
 
@@ -874,9 +872,9 @@ function init(wsServer, gamePath) {
             player.lockedRegisters = Array.from({length: lockedCards.length}, (_, index) => 5 - lockedCards.length + index);
             const cardsNeeded = Math.max(0, 9 - player.damage);
             if (this.deck.length < cardsNeeded)
-                this.deck.push(...shuffle(this.discard.splice(0)));
+                this.deck.push(...this.shuffle(this.discard.splice(0)));
             if (this.deck.length < cardsNeeded)
-                this.deck.push(...shuffle(makeDeck()));
+                this.deck.push(...this.shuffle(makeDeck()));
             player.hand = this.deck.splice(0, cardsNeeded);
             player.selected = Array(5).fill(null);
             lockedCards.forEach((card, index) => player.selected[5 - lockedCards.length + index] = card.id);
@@ -930,7 +928,7 @@ function init(wsServer, gamePath) {
             this.addLog(`Раунд ${this.room.round}: выберите пять карт программы.`);
             this.maybeStartProgrammingTimer();
             this.update();
-            if (!this.room.paused && this.areAllProgramsLocked())
+            if (!this.headless && !this.room.paused && this.areAllProgramsLocked())
                 setTimeout(() => this.resolveRound().catch((error) => {
                     this.addLog(`Ошибка разрешения хода: ${error.message}`);
                     this.room.phase = "programming";
@@ -939,6 +937,10 @@ function init(wsServer, gamePath) {
         }
 
         startGame() {
+            this.execution = null;
+            this.resolvingPromise = null;
+            this.resolutionId = (this.resolutionId || 0) + 1;
+            this.stopAI();
             this.cancelProgrammingTimer();
             this.cancelAutoFillResolution();
             this.clearTurnHistory();
@@ -977,7 +979,7 @@ function init(wsServer, gamePath) {
             users.forEach((userId) => {
                 this.players[userId] = this.createPlayer();
             });
-            this.deck = shuffle(makeDeck());
+            this.deck = this.shuffle(makeDeck());
             this.discard = [];
             this.powerDownChoiceUsers = [];
             this.powerDownChoices = new Map();
@@ -1287,20 +1289,10 @@ function init(wsServer, gamePath) {
         }
 
         async executeCard(robot, card) {
-            if (robot.eliminated || robot.destroyed || robot.withdrawn)
-                return;
-            if (card.type === "left") this.turnRobot(robot, -1);
-            if (card.type === "right") this.turnRobot(robot, 1);
-            if (card.type === "uturn") this.turnRobot(robot, 2);
-            if (["left", "right", "uturn"].includes(card.type)) {
-                await this.showStage(`${this.playerName(robot.userId)}: ${card.label}`);
-                return;
-            }
-            const steps = card.type === "move3" ? 3 : card.type === "move2" ? 2 : 1;
-            const direction = card.type === "backup" ? rotate(robot.direction, 2) : robot.direction;
-            for (let step = 0; step < steps && !robot.destroyed; step++) {
-                if (!this.move(robot, direction, card.label)) break;
-                await this.showStage(`${this.playerName(robot.userId)}: ${card.label} · шаг ${step + 1}/${steps}`);
+            const context = {};
+            for (const step of Rules.cardSteps(robot.userId, card, this.playerEpochs?.[robot.userId] || 0)) {
+                const frame = Rules.applyStep(this, step, context);
+                if (frame) await this.showStage(frame.stage, frame.delay);
             }
         }
 
@@ -1582,96 +1574,6 @@ function init(wsServer, gamePath) {
             });
         }
 
-        async resolveRound() {
-            if (this.room.phase !== "programming")
-                return;
-            this.cancelProgrammingTimer();
-            this.cancelAutoFillResolution();
-            this.room.programmingAutoFill = null;
-            this.room.phase = "resolving";
-            this.room.revealedRegisters = 0;
-            const resolutionId = (this.resolutionId || 0) + 1;
-            this.resolutionId = resolutionId;
-            const activeUsers = this.room.playerSlots.filter(Boolean);
-            const participants = new Map(activeUsers.map((userId) => [userId, this.players[userId]]));
-            this.confirmPowerDownIntents(activeUsers);
-            this.room.resolution = [];
-            for (let register = 0; register < 5 && this.room.phase === "resolving" && this.resolutionId === resolutionId; register++) {
-                this.room.register = register + 1;
-                this.room.revealedRegisters = register + 1;
-                this.beginHistoryRegister(register + 1);
-                await this.showStage(`Регистр ${register + 1}: карты открыты`, 500);
-                const actions = activeUsers.filter((userId) => this.room.playerSlots.includes(userId)
-                    && this.players[userId] === participants.get(userId)).map((userId) => ({
-                    userId,
-                    player: this.players[userId],
-                    robot: this.getRobot(userId),
-                    card: this.cardById(this.players[userId], this.players[userId].selected[register])
-                })).filter((item) => item.robot && item.card && !item.player.poweredDown
-                    && !item.robot.eliminated && !item.robot.destroyed && !item.robot.withdrawn)
-                    .sort((left, right) => right.card.priority - left.card.priority);
-                for (const {robot, card} of actions) {
-                    await this.executeCard(robot, card);
-                    this.room.resolution.push({register: register + 1, userId: robot.userId, card: card.label});
-                    if (this.room.phase === "finished") break;
-                }
-                if (this.room.phase === "finished") break;
-                this.moveConveyors(true);
-                await this.showStage(`Регистр ${register + 1}: экспресс-конвейеры`);
-                if (this.room.phase === "finished") break;
-                this.moveConveyors(false);
-                await this.showStage(`Регистр ${register + 1}: все конвейеры`);
-                if (this.room.phase === "finished") break;
-                this.activatePushers();
-                await this.showStage(`Регистр ${register + 1}: толкатели`);
-                if (this.room.phase === "finished") break;
-                this.activateGears();
-                await this.showStage(`Регистр ${register + 1}: шестерни`);
-                const laserHits = this.fireAllLasers();
-                await this.showStage(`Регистр ${register + 1}: лазеры`, Math.max(STEP_DELAY_MS, 850));
-                this.room.laserShots = [];
-                this.applyLaserHits(laserHits);
-                await this.showStage(`Регистр ${register + 1}: попадания лазеров`, STEP_DELAY_MS);
-                if (this.room.phase === "finished") break;
-                this.touchCheckpoints();
-                await this.showStage(`Регистр ${register + 1}: флаги и архивы`);
-                this.completeHistoryRegister();
-            }
-            if (this.resolutionId !== resolutionId || this.room.phase === "lobby")
-                return;
-            if (this.room.phase !== "finished") {
-                const repaired = this.cleanupRound();
-                if (repaired)
-                    await this.showStage("Конец раунда: ремонт", Math.max(STEP_DELAY_MS, 700));
-            }
-            this.finishHistoryRound();
-            activeUsers.forEach((userId) => {
-                const player = this.players[userId];
-                if (!this.room.playerSlots.includes(userId) || player !== participants.get(userId)) return;
-                if (player.poweredDown) {
-                    player.hand = [];
-                    player.locked = true;
-                    return;
-                }
-                let program = player.selected.map((id) => this.cardById(player, id));
-                this.discard.push(...player.hand.filter((card) => !program.includes(card)));
-                player.registers = program;
-                player.hand = [];
-                player.selected = Array(5).fill(null);
-                player.lockedRegisters = [];
-                player.locked = false;
-            });
-            if (this.room.phase === "finished") {
-                this.addLog(this.room.winnerReason === "last-robot-standing"
-                    ? `${this.playerName(this.room.winnerId)} остался единственным роботом с жизнями и победил!`
-                    : `${this.playerName(this.room.winnerId)} собрал все флаги и победил!`);
-                this.update();
-            } else {
-                this.addLog("Регистр 5 завершён. Начинается следующий раунд.");
-                this.advanceToNextRound();
-            }
-        }
-
         areAllProgramsLocked() {
             return this.room.playerSlots.filter(Boolean).every((userId) => this.players[userId] && this.players[userId].locked);
         }
@@ -1692,6 +1594,11 @@ function init(wsServer, gamePath) {
             if (this.room.paused === next)
                 return false;
             this.room.paused = next;
+            Object.values(this.aiDecisions || {}).forEach(decision => {
+                if (next) decision.remainingMs = Math.max(0, (decision.nextAt || Date.now()) - Date.now());
+                else if (decision.remainingMs != null) { decision.nextAt = Date.now() + decision.remainingMs; delete decision.remainingMs; }
+            });
+            if (next) require("./ai/pool").configuredPool()?.cancelInvalid();
             const timer = this.room.programmingTimer;
             if (next) {
                 if (timer && !timer.paused) {
@@ -1714,6 +1621,8 @@ function init(wsServer, gamePath) {
                 if (this.room.phase === "programming")
                     this.maybeStartProgrammingTimer();
                 this.releasePauseWaiters();
+                if (this.room.phase === "resolving" && this.execution && !this.resolvingPromise)
+                    this.resolveRound().catch(error => this.registry?.log?.(error.stack));
                 if (this.room.phase === "programming" && this.areAllProgramsLocked())
                     this.resolveRound().catch((error) => this.registry.log(`roborace resolve: ${error.stack}`));
             }
@@ -1788,6 +1697,18 @@ function init(wsServer, gamePath) {
                 return false;
             const userIds = [userId].filter((id) => id && this.players[id] && !this.players[id].locked);
             if (!userIds.length || timer.userId !== userId) return false;
+            if (this.room.controllers[userId]?.type === "ai") {
+                const decision = this.aiDecisions?.[userId];
+                if (decision?.best) {
+                    decision.plan = [...decision.best.program];
+                    decision.fallback = !decision.metrics;
+                    this.cancelProgrammingTimer();
+                    this.lockAI(userId, decision);
+                }
+                // A bot with no complete candidate keeps computing. Do not replace
+                // its search with a random program because another room was busy.
+                return true;
+            }
             this.cancelProgrammingTimer();
             const fills = userIds.map((id) => {
                 const player = this.players[id];
@@ -1798,7 +1719,7 @@ function init(wsServer, gamePath) {
                     return {userId: id, registers: [], powerDown: true};
                 }
                 const selected = new Set(player.selected.filter(Boolean));
-                const available = shuffle(player.hand.filter((card) => !selected.has(card.id))).map((card) => card.id);
+                const available = this.shuffle(player.hand.filter((card) => !selected.has(card.id))).map((card) => card.id);
                 const registers = [];
                 player.selected = player.selected.map((cardId, register) => {
                     if (cardId || player.lockedRegisters.includes(register)) return cardId;
@@ -1847,6 +1768,18 @@ function init(wsServer, gamePath) {
         getSnapshot() {
             return {
                 format: "roborace-room", version: 1,
+                execution: jsonClone(this.execution || null),
+                playerEpochs: {...this.playerEpochs},
+                aiDecisions: jsonClone(Object.fromEntries(Object.entries(this.aiDecisions || {}).map(([id, decision]) => [id,
+                    {...decision, remainingMs: decision.remainingMs ?? Math.max(0, (decision.nextAt || Date.now()) - Date.now())}]))),
+                randomStreams: jsonClone(this.randomStreams || null),
+                powerDownChoiceUsers: this.powerDownChoiceUsers || [],
+                powerDownChoices: [...(this.powerDownChoices || new Map())],
+                destructionCounter: this.destructionCounter || 0,
+                laserEventCounter: this.laserEventCounter || 0,
+                boardEventCounter: this.boardEventCounter || 0,
+                disconnectedAt: {...this.disconnectedAt},
+                historyRecordingState: this.historyRecordingState,
                 room: {...this.room, onlinePlayers: [], spectators: [...this.room.spectators]},
                 players: this.players,
                 deck: this.deck,
@@ -1857,7 +1790,31 @@ function init(wsServer, gamePath) {
 
         setSnapshot(snapshot) {
             if (snapshot.format !== "roborace-room" || snapshot.version !== 1) throw new Error("Unsupported room snapshot");
+            this.stopAI();
+            this.cancelProgrammingTimer();
             Object.assign(this.room, snapshot.room);
+            this.execution = jsonClone(snapshot.execution || null);
+            this.playerEpochs = {...snapshot.playerEpochs};
+            this.randomStreams = jsonClone(snapshot.randomStreams || null);
+            this.aiDecisions = jsonClone(snapshot.aiDecisions || {});
+            Object.values(this.aiDecisions).forEach(d => { d.planning = false; d.nextAt = Date.now() + (d.remainingMs || 0); });
+            this.powerDownChoiceUsers = snapshot.powerDownChoiceUsers || [];
+            this.powerDownChoices = new Map(snapshot.powerDownChoices || []);
+            this.destructionCounter = snapshot.destructionCounter || 0;
+            this.laserEventCounter = snapshot.laserEventCounter || 0;
+            this.boardEventCounter = snapshot.boardEventCounter || 0;
+            this.disconnectedAt = {...snapshot.disconnectedAt};
+            this.room.playerSlots.filter(Boolean).forEach(id => {
+                if (!this.room.controllers[id]?.bot && !this.disconnectedAt[id]) this.disconnectedAt[id] = Date.now();
+            });
+            if (this.room.phase === "finished") this.execution = null;
+            if (this.execution) this.room.paused = true;
+            const timer = this.room.programmingTimer;
+            if (timer) {
+                timer.pausedRemainingMs = timer.paused ? timer.pausedRemainingMs : Math.max(0, timer.endsAt - Date.now());
+                timer.paused = true;
+                this.room.paused = true;
+            }
             // Catalog metadata belongs to this build, not to the saved lobby.
             Object.assign(this.room, {courses:COURSE_CARDS,startCards:START_CARDS,
                 boardImages:BOARD_IMAGES,boardThumbnails:BOARD_THUMBNAILS});
@@ -1888,8 +1845,8 @@ function init(wsServer, gamePath) {
             this.deck = retiredField?[]:snapshot.deck || [];
             this.discard = retiredField?[]:snapshot.discard || [];
             this.turnHistory = !retiredField&&Array.isArray(snapshot.turnHistory) ? jsonClone(snapshot.turnHistory) : [];
-            this.historyRecordingRegister = null;
-            this.historyRecordingState = null;
+            this.historyRecordingRegister = this.execution ? this.historyRound(this.room.round)?.registers.find(entry => entry.register === this.room.register) : null;
+            this.historyRecordingState = this.execution ? snapshot.historyRecordingState : null;
             this.historyPlaybackHandle = null;
             this.historyPlaybackGeneration = 0;
             this.pruneTurnHistory();
@@ -1913,6 +1870,7 @@ function init(wsServer, gamePath) {
             this.lastInteraction = new Date();
             const userId = data.userId;
             this.room.onlinePlayers.add(userId);
+            if (this.disconnectedAt) delete this.disconnectedAt[userId];
             if (!this.room.playerSlots.includes(userId))
                 this.room.spectators.add(userId);
             this.room.playerNames[userId] = String(this.room.playerNames[userId] || data.userName || "Гость").trim().slice(0, 60) || "Гость";
@@ -1921,6 +1879,10 @@ function init(wsServer, gamePath) {
 
         userLeft(userId) {
             this.room.onlinePlayers.delete(userId);
+            if (this.room.playerSlots.includes(userId)) {
+                this.disconnectedAt ||= {};
+                this.disconnectedAt[userId] = Date.now();
+            }
             if (this.room.spectators.has(userId)) {
                 this.room.spectators.delete(userId);
                 delete this.room.playerNames[userId];
@@ -1945,6 +1907,7 @@ function init(wsServer, gamePath) {
                 return;
             }
             const value = args[0];
+            if (this.aiEvent(userId, event, value)) return;
             if (event === "set-game-option" && userId === this.room.hostId && value && typeof value === "object") {
                 const {key, setting} = value;
                 if (!validGameOption(key, setting) || this.room.gameOptions[key] === setting) return;
@@ -2093,6 +2056,9 @@ function init(wsServer, gamePath) {
                 this.cancelProgrammingTimer();
                 this.cancelAutoFillResolution();
                 this.clearTurnHistory();
+                this.execution = null;
+                this.resolvingPromise = null;
+                this.stopAI();
                 this.room.paused = false;
                 this.releasePauseWaiters();
                 this.resolutionId = (this.resolutionId || 0) + 1;
@@ -2214,7 +2180,7 @@ function init(wsServer, gamePath) {
                 return this.update();
             }
             if (event === "auto-program") {
-                const available = shuffle(player.hand).map((card) => card.id);
+                const available = this.shuffle(player.hand).map((card) => card.id);
                 player.selected = player.selected.map((cardId, register) =>
                     player.lockedRegisters.includes(register) ? cardId : available.shift() || null);
                 return this.update();
@@ -2240,7 +2206,9 @@ function init(wsServer, gamePath) {
         }
     }
 
+    Object.assign(GameState.prototype, require("./game/resolution"), require("./ai/controllers"));
     registry.createRoomManager(gamePath, GameState);
+    return GameState;
 }
 
 module.exports = init;
@@ -2250,3 +2218,5 @@ module.exports.COURSE_CARDS = COURSE_CARDS;
 module.exports.orientFeatures = orientFeatures;
 module.exports.START_CARDS = START_CARDS;
 module.exports.conveyorArrivalTurn = conveyorArrivalTurn;
+
+module.exports.makeDeck = makeDeck;

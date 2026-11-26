@@ -18,19 +18,30 @@ const stop=async server=>{if(!server||server.exitCode!==null)return;const done=o
         const close=h.page.locator(".profile-container-close");if(await close.isVisible().catch(()=>false))await close.click();
         await h.page.getByRole("button",{name:"Присоединиться к игре"}).click();
         await g.page.getByRole("button",{name:"Присоединиться к игре"}).click();
+        await h.page.getByRole("button",{name:"Добавить ИИ",exact:true}).click();
         await h.page.getByRole("button",{name:"Начать игру"}).click();await h.page.locator(".program .card").first().waitFor();
+        await h.page.waitForFunction(()=>{
+            const s=ReactDOM.render(React.createElement(Game),document.getElementById("root")).state;
+            const bot=s.playerSlots.find(id=>s.controllers?.[id]?.bot);return !!s.playerStats?.[bot]?.ready;
+        });
         await h.page.getByRole("button",{name:"Авто",exact:true}).click();
         await h.page.locator(".game-pause-controls button").click();await h.page.locator(".pause-banner").waitFor();
         const before=await h.page.locator(".registers").innerText();
         const deadline=Date.now()+12000;let saved;
         while(Date.now()<deadline){try{saved=JSON.parse(fs.readFileSync(dump,"utf8")).data["/bg/roborace"][room];if(saved.room.paused&&saved.room.phase==="programming")break;}catch{}await new Promise(resolve=>setTimeout(resolve,200));}
         assert(saved?.room.paused,"official sandbox did not persist the paused room");assert.equal(saved.format,"roborace-room");
+        const bot=saved.room.playerSlots.find(id=>saved.room.controllers?.[id]?.bot);
+        assert(saved.players[bot].locked&&saved.aiDecisions[bot].plan.length===5,"bot program was not saved");
         await stop(sandbox.server);sandbox=startSandbox(port,{restore:true});await sandbox.ready;
         await Promise.all([h.page.reload({waitUntil:"domcontentloaded"}),g.page.reload({waitUntil:"domcontentloaded"})]);
         await h.page.locator(".pause-banner").waitFor();await h.page.locator(".program .card").first().waitFor();
         assert.equal(await h.page.locator(".registers").innerText(),before,"restart lost the private program");
-        assert.equal(await h.page.locator(".board .robot").count(),2);assert.equal(await g.page.locator(".pause-banner").count(),1);
-        assert.equal(sandbox.errors(),"");console.log("Authenticated host and paused private program restored after an actual sandbox restart.");
+        assert.equal(await h.page.locator(".board .robot").count(),3);assert.equal(await g.page.locator(".pause-banner").count(),1);
+        assert(await h.page.evaluate(bot=>{
+            const s=ReactDOM.render(React.createElement(Game),document.getElementById("root")).state;
+            return s.controllers[bot].type==="ai"&&s.playerStats[bot].ready&&s.programs[bot].cards.every(c=>c===null);
+        },bot),"restored bot lost its controller, readiness or hidden cards");
+        assert.equal(sandbox.errors(),"");console.log("Authenticated host, paused private program and hidden AI program restored after an actual sandbox restart.");
     }finally{
         if(browser)await browser.close();if(sandbox)await stop(sandbox.server);
         // This port's dump did not exist before this test; remove only its own runtime artifact.

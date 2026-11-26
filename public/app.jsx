@@ -444,9 +444,9 @@ function PlayerPanel({state, app}) {
                 : status === "ready" ? "Игрок закончил программирование" : "";
             return <div className="player-row" key={userId}>
                 <i style={{background: robot.color || state.playerColors[userId]}}></i>
-                <div className="player-identity"><span className={`${userId === state.userId ? "own-player-name" : "player-name"} player-name-status ${status}`}
+                <div className={`player-identity${state.controllers?.[userId]?.type === "ai" ? " rr-ai-identity" : ""}`}><span className={`${userId === state.userId ? "own-player-name" : "player-name"} player-name-status ${status}`}
                     title={statusTitle || undefined}>{playerName(state, userId)}</span>
-                    <MemberHostControls state={state} userId={userId}/></div>
+                    <MemberHostControls state={state} userId={userId}/><AIControls state={state} app={app} userId={userId}/></div>
                 <span className="player-stat flags" title="Активированные флаги" aria-label={`Активированные флаги: ${stats.checkpoints || 0} из ${state.flags.length}`}>
                     <i aria-hidden="true">⚑</i><b>{stats.checkpoints || 0}/{state.flags.length}</b></span>
                 <span className="player-stat damage" title="Повреждения" aria-label={`Повреждения: ${stats.damage || 0}`}>
@@ -461,6 +461,7 @@ function PlayerPanel({state, app}) {
                 <PlayerRegisters state={state} userId={userId}/>
             </div>;
         })}
+        <AddAI state={state} app={app}/>
         <div className="rr-game-spectators" aria-label="Зрители">
             <h3>Зрители <small>{spectators.length}</small></h3>
             {spectators.length ? <div className="rr-game-spectator-list">{spectators.map((userId) =>
@@ -877,7 +878,7 @@ class FieldExampleModal extends React.Component {
 
 function MemberHostControls({state, userId}) {
     const isHost = state.userId === state.hostId;
-    if (!isHost || userId === state.userId) return null;
+    if (!isHost || userId === state.userId || state.controllers?.[userId]?.bot) return null;
     const isPlayer = state.playerSlots.includes(userId);
     const removeLabel = isPlayer ? "Перевести в зрители" : "Удалить зрителя";
     return <span className="member-host-controls">
@@ -886,6 +887,38 @@ function MemberHostControls({state, userId}) {
         <button type="button" className="member-admin-button" title={removeLabel} aria-label={removeLabel}
             onClick={(evt) => window.commonRoom.handleRemovePlayer(userId, evt)}><i className="material-icons member-admin-glyph" aria-hidden="true">{isPlayer ? "person_off" : "delete_forever"}</i></button>
     </span>;
+}
+
+const AI_LEVELS = {novice: "Новичок", cautious: "Осторожный", experienced: "Опытный", tactical: "Тактик"};
+function AIControls({state, app, userId}) {
+    const controller = state.controllers?.[userId];
+    const isHost = state.userId === state.hostId;
+    const editable = isHost && (state.phase === "lobby" || state.paused);
+    const ai = controller?.type === "ai";
+    return <span className="rr-ai-controls">
+        {ai ? editable ? <select aria-label={`Сложность ИИ: ${playerName(state, userId)}`} value={controller.difficulty}
+            onChange={event => app.socket.emit("set-bot-difficulty", {userId, difficulty: event.target.value})}>
+            {Object.entries(AI_LEVELS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select> : <small className="rr-ai-badge">ИИ · {AI_LEVELS[controller.difficulty]}</small> : null}
+        {controller?.pending ? <small>Смена управления после хода</small> : null}
+        {controller?.bot ? editable ? <button type="button" aria-label={`Удалить ${playerName(state, userId)}`}
+            onClick={() => app.socket.emit("remove-bot", userId)}>×</button> : null
+            : ai && userId === state.userId ? <button type="button" disabled={controller.pending?.type === "human"}
+                onClick={() => app.socket.emit("reclaim-control")}>Вернуть управление</button>
+            : isHost && state.phase !== "finished" ? <button type="button" title={ai ? "Вернуть управление игроку" : "Передать управление ИИ"}
+                onClick={() => app.socket.emit("set-player-controller", {userId, type: ai ? "human" : "ai", difficulty: "experienced"})}>{ai ? "Игрок" : "+ ИИ"}</button> : null}
+    </span>;
+}
+
+function AddAI({state, app}) {
+    const [difficulty, setDifficulty] = React.useState("experienced");
+    if (state.userId !== state.hostId || state.phase !== "lobby" && !state.paused || state.phase === "finished") return null;
+    return <div className="rr-ai-add">
+        <select aria-label="Сложность нового ИИ" value={difficulty} onChange={event => setDifficulty(event.target.value)}>
+            {Object.entries(AI_LEVELS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select><button type="button" disabled={state.playerSlots.filter(Boolean).length >= 8}
+            onClick={() => app.socket.emit("add-bot", {difficulty})}>Добавить ИИ</button>
+    </div>;
 }
 
 class Lobby extends React.Component {
@@ -928,11 +961,12 @@ class Lobby extends React.Component {
                 <p className="rr-lobby-next-step" id="rr-lobby-next-step" role="status">{startHint}</p>
             </section>
             <section className="lobby-members rr-panel">
-                <div className="member-column"><h3>Игроки <small>{playerCount}/8</small></h3>
+                <div className="member-column"><h3>Игроки <small>{playerCount}/8</small></h3><AddAI state={state} app={app}/>
                     {players.length ? players.map((userId) => <div className="lobby-member" key={userId}>
                         <i className="lobby-robot-color" style={{background: colorFor(userId)}}></i>
                         <span><PlayerName data={state} id={userId}/> {userId === state.hostId ? <small>хост</small> : null}</span>
                         <MemberHostControls state={state} userId={userId}/>
+                        <AIControls state={state} app={app} userId={userId}/>
                         <em>старт {((state.startAssignments || {})[userId] ?? 0) + 1}</em>
                         {userId === state.userId ? <b>вы</b> : null}
                     </div>) : <p className="empty-members">Пока никто не присоединился.</p>}
@@ -1031,6 +1065,10 @@ function GameSettingsContent({state, app}) {
                         disabled={!editable} onClick={() => setOption("finishAllFlags", true)}>Доиграть всем</button>
                 </div></div>
             <p className="rr-options-effective">{state.phase === "lobby" ? "Настройки сохраняются для этой комнаты." : "Лимит жизней, таймер и флаги — сразу; режим Перезагрузка — со следующего раунда."}</p>
+            <div className="rr-option-row"><div className="rr-option-name"><strong>Замена ушедших ИИ</strong>
+                <span className="rr-option-help" tabIndex="0" title="ИИ подхватит робота через 60 секунд после отключения игрока. Вернувшийся игрок может нажать «Вернуть управление». Сложность замены — Опытный.">ⓘ</span></div>
+                <input type="checkbox" aria-label="Автоматическая замена ушедших ИИ" checked={!!state.aiOptions?.autoReplace} disabled={!editable}
+                    onChange={event => app.socket.emit("set-ai-options", {autoReplace: event.target.checked})}/></div>
         </div>
     </div>;
 }
@@ -2019,6 +2057,9 @@ function bottomDockProgrammingState(state, isPlayer) {
 
 function Program({state, privateState, app}) {
     if (state.phase !== "programming" || !state.playerSlots.includes(state.userId)) return null;
+    if (state.controllers?.[state.userId]?.type === "ai") return <section className="program rr-panel rr-ai-personal">
+        <AIControls state={state} app={app} userId={state.userId}/>
+    </section>;
     if (privateState.finished) return <section className="program rr-panel"><h2>Вы уже собрали все флаги</h2><p>Ваш робот завершил заезд. Остальные продолжают.</p></section>;
     if (privateState.lives === 0) return <section className="program rr-panel"><h2>Робот выбыл</h2><p>Хост может вернуть его в игру, выдав жизнь.</p></section>;
     if (privateState.poweredDown) return <section className="program power-down-active rr-panel">
@@ -2150,8 +2191,8 @@ function PlayerRegisters({state, userId}) {
             return <button type="button" key={index} data-register={index + 1}
                 className={`public-register ${card || sleeping ? "revealed" : "closed"}${current ? " current" : ""}${locked ? " locked" : ""}${program.poweredDown && locked && card ? " random-locked" : ""}`}
                 title={description(index)} aria-label={description(index)} aria-current={current ? "step" : undefined}
-                onFocus={() => setDetail(index)} onMouseEnter={() => setDetail(index)}
-                onMouseLeave={() => { if (!document.activeElement?.closest(".rr-player-registers")) setDetail(null); }}
+                onFocus={() => setDetail(index)} onMouseEnter={() => { if (window.matchMedia("(hover: hover)").matches) setDetail(index); }}
+                onMouseLeave={event => { if (!event.currentTarget.parentElement.contains(document.activeElement)) setDetail(null); }}
                 onClick={() => setDetail(index)}>
                 <span className="rr-command-symbol" aria-hidden="true">{symbol}{/^move[123]$/.test(card?.type || "") ? <b>{card.type.slice(-1)}</b> : null}</span>
                 {card ? <small className="priority-badge" aria-hidden="true">{card.priority}</small> : null}
@@ -2166,6 +2207,7 @@ function PlayerRegisters({state, userId}) {
 
 function PowerDownChoicePanel({state, privateState, app}) {
     if (state.phase !== "power-down-choice") return null;
+    if (state.controllers?.[state.userId]?.type === "ai") return <section className="rr-panel rr-ai-personal"><AIControls state={state} app={app} userId={state.userId}/></section>;
     const progress = state.powerDownChoice || {answered: 0, total: 0};
     const choice = privateState.powerDownChoice || {eligible: false, answered: false, choice: null};
     return <section className="power-down-choice-panel rr-panel">
@@ -2184,6 +2226,7 @@ function PowerDownChoicePanel({state, privateState, app}) {
 
 function ReentryPanel({state, privateState, app, choice, viewAngle}) {
     if (state.phase !== "reentry") return null;
+    if (state.controllers?.[state.userId]?.type === "ai") return <section className="rr-panel rr-ai-personal"><AIControls state={state} app={app} userId={state.userId}/></section>;
     const reentry = privateState.reentry || {active: false, candidates: []};
     if (!reentry.active || state.reentryUserId !== state.userId) return <section className="reentry-panel rr-panel" role="status">
         <p>{playerName(state, state.reentryUserId)} выбирает возрождение на поле.</p></section>;
@@ -2650,7 +2693,7 @@ class Game extends React.Component {
         const viewAngle = this.boardViewAngle();
         const reentryChoice = this.reentryDraft();
         const choosingReentry = state.phase === "reentry" && this.privateState.reentry?.active
-            && state.reentryUserId === state.userId && !reviewingHistory;
+            && state.reentryUserId === state.userId && !reviewingHistory && state.controllers?.[state.userId]?.type !== "ai";
         const reentryRobot = state.robots.find((robot) => robot.userId === state.userId);
         const boardWidth = state.boardViewportWidth && Math.round(state.boardViewportWidth * Math.pow(1.15, state.boardZoomSteps));
         const dockPositions = this.effectiveDockPositions(showBottomDock);

@@ -60,6 +60,7 @@ const port=process.env.SMOKE_PORT||"3090";
         await editor.getByRole("button",{name:"Выбрать это поле",exact:true}).click();
         await editor.waitFor({state:"hidden"});
         await host.page.locator(".large-course-preview .race-field-lasers").waitFor();
+        await host.page.waitForFunction(()=>document.querySelectorAll(".large-course-preview .race-flag-icon").length===6);
         assert.equal(await host.page.locator(".large-course-preview .race-flag-icon").count(),6);
         await host.page.getByRole("button",{name:"Начать игру"}).click();
         await host.page.locator(".program .card").first().waitFor();
