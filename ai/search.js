@@ -1,5 +1,6 @@
 "use strict";
 const Sim = require("./simulation");
+const Navigation = require("./navigation");
 const {seed, random, shuffled} = require("./random");
 const Priorities = require("./priorities");
 const PROFILES = Object.freeze({novice: {width: 4}, cautious: {width: 16}, experienced: {width: 64}, tactical: {width: Infinity}});
@@ -111,7 +112,8 @@ function* scenarios(game, obs, maps, rng, count, metrics) {
 function* plan(game, obs, {level = "experienced", decisionSeed = 1, recent = []} = {}) {
     if (!PROFILES[level]) throw new Error("Unknown AI difficulty");
     const rng = {value: seed(decisionSeed)}, id = obs.userId, player = obs.players[id];
-    const maps = Sim.distances(game, obs.room.flags), metrics = {transitions: 0, rollouts: 0};
+    const maps = level === "tactical" ? yield* Navigation.distances(game, obs.room.flags) : Sim.distances(game, obs.room.flags);
+    const metrics = {transitions: 0, rollouts: 0};
     const cards = new Map([...player.hand, ...player.registers].filter(Boolean).map(c => [c.id, c]));
     let best = null;
     const list = [];

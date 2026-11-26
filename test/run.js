@@ -1,8 +1,8 @@
 "use strict";
 const {spawnSync}=require("child_process");
 const groups={
-    core:["ai","sandbox-contract","catalog","field-format","arena-art","board-events","programming-timer","power-down","game-options","field-editor","victory","pause","history-review","assets"],
-    ai:["ai","ai-courses"],
+    core:["ai","navigation","sandbox-contract","catalog","field-format","arena-art","board-events","programming-timer","power-down","game-options","field-editor","victory","pause","history-review","assets"],
+    ai:["ai","navigation","ai-courses"],
     fields:["fields","routes"],
     browser:["browser-ai","browser-art","browser-lobby","browser-smoke","browser-guide","browser-layout","browser-dock-stability","browser-reentry","browser-programming-timer","browser-power-down","browser-pause","browser-history-review"],
     persistence:["browser-persistence"]

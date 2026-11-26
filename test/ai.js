@@ -99,7 +99,7 @@ function freeze(value) {
     hidden.deck.reverse();
     const secondObs = Sim.observation(hidden, "runner");
     assert.deepStrictEqual(firstObs, secondObs, "opponent secrets leaked into AI observations");
-    const options = {level: "experienced", decisionSeed: "hidden"};
+    const options = {level: "tactical", decisionSeed: "hidden"};
     const first = complete(Search.plan(hidden, firstObs, options));
     assert.deepStrictEqual(first.program, complete(Search.plan(hidden, secondObs, options)).program);
 

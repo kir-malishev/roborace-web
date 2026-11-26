@@ -16,6 +16,7 @@ const port = process.env.AI_BROWSER_PORT || "3096";
             return a.state.playerSlots.filter(Boolean).length === 2;
         });
         assert.equal(await page.getByLabel("Сложность ИИ: ИИ 1").inputValue(), "experienced");
+        await page.getByLabel("Сложность ИИ: ИИ 1").selectOption("tactical");
         await page.getByRole("button", {name: "Начать игру"}).click();
         await page.locator(".program .card").first().waitFor();
         await page.waitForFunction(() => {

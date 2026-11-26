@@ -87,9 +87,16 @@ function evaluate(state, id, maps, level, recent = []) {
     if (player.finished || state.room.winnerId === id) return 1000000;
     const progress = player.checkpoints * 10000;
     if (!robot || robot.destroyed || robot.eliminated || robot.withdrawn) return progress - 100000;
-    const map = maps[player.checkpoints], distance = map?.get(`${robot.x},${robot.y}`) ?? 200;
+    const map = maps[player.checkpoints];
+    const distance = map?.commands
+        ? .5 * (map.get(`${robot.x},${robot.y}`) ?? 200) + .5 * Math.min(200, 2 * map.commands[
+            ((state.room.register % map.phaseCount) * map.cells + robot.y * map.width + robot.x) * 4 + DIRECTIONS.indexOf(robot.direction)])
+        : map?.get(`${robot.x},${robot.y}`) ?? 200;
     const [dx, dy] = VECTORS[DIRECTIONS.indexOf(robot.direction)];
-    const facing = map?.get(`${robot.x + dx},${robot.y + dy}`);
+    const facing = map?.commands
+        ? (map.has(`${robot.x + dx},${robot.y + dy}`) ? 2 * map.commands[
+            ((state.room.register % map.phaseCount) * map.cells + (robot.y + dy) * map.width + robot.x + dx) * 4 + DIRECTIONS.indexOf(robot.direction)] : undefined)
+        : map?.get(`${robot.x + dx},${robot.y + dy}`);
     const damageCost = level === "novice" ? 12 : level === "cautious" ? 55 : 40;
     const repeats = recent.filter(p => p === `${robot.x},${robot.y},${robot.direction}`).length;
     return progress - distance * 30 + (facing < distance ? 6 : -2) - player.damage * damageCost
